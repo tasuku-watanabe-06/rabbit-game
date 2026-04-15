@@ -1,0 +1,1514 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>うさぎのにんじんぼうけん</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: linear-gradient(180deg, #87ceeb 0%, #b0e0ff 50%, #d4f0ff 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: system-ui, -apple-system, sans-serif;
+  }
+  h1 {
+    color: #fff;
+    font-size: 28px;
+    text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+    margin-bottom: 10px;
+    letter-spacing: 2px;
+  }
+  #gameCanvas {
+    border: 6px solid #8B5E3C;
+    border-radius: 8px;
+    box-shadow: 0 0 0 3px #C4813A, 0 8px 32px rgba(0,0,0,0.4);
+    display: block;
+    cursor: default;
+  }
+  #controls {
+    color: #fff;
+    font-size: 13px;
+    margin-top: 10px;
+    text-shadow: 1px 1px 2px rgba(0,0,0,0.4);
+    text-align: center;
+    letter-spacing: 0.5px;
+  }
+  #settings {
+    display: flex;
+    gap: 18px;
+    align-items: center;
+    margin-bottom: 12px;
+    background: rgba(255,255,255,0.22);
+    padding: 10px 22px;
+    border-radius: 14px;
+    border: 2px solid rgba(255,255,255,0.4);
+    backdrop-filter: blur(6px);
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .setting-group {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: #fff;
+    font-size: 14px;
+    font-weight: bold;
+    text-shadow: 1px 1px 2px rgba(0,0,0,0.4);
+  }
+  .level-btn {
+    padding: 5px 14px;
+    border: 2px solid rgba(255,255,255,0.7);
+    border-radius: 8px;
+    background: transparent;
+    color: #fff;
+    font-size: 13px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: all 0.15s;
+    text-shadow: 1px 1px 2px rgba(0,0,0,0.3);
+  }
+  .level-btn:hover { background: rgba(255,255,255,0.25); }
+  .level-btn.active {
+    background: rgba(255,220,50,0.55);
+    border-color: #ffd700;
+    color: #fff8cc;
+  }
+  #turtleTimeInput {
+    width: 58px;
+    padding: 4px 7px;
+    border: 2px solid rgba(255,255,255,0.6);
+    border-radius: 7px;
+    background: rgba(255,255,255,0.2);
+    color: #fff;
+    font-size: 14px;
+    font-weight: bold;
+    text-align: center;
+    text-shadow: none;
+  }
+  #turtleTimeInput:focus { outline: none; border-color: #ffd700; }
+  #startBtn {
+    padding: 6px 18px;
+    border: 2px solid #ffd700;
+    border-radius: 9px;
+    background: rgba(255,200,0,0.45);
+    color: #fff;
+    font-size: 14px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: all 0.15s;
+    text-shadow: 1px 1px 2px rgba(0,0,0,0.3);
+  }
+  #startBtn:hover { background: rgba(255,200,0,0.65); transform: scale(1.04); }
+</style>
+</head>
+<body>
+<h1>🐰 うさぎのにんじんぼうけん 🥕</h1>
+
+<div id="settings">
+  <div class="setting-group">
+    <span>レベル：</span>
+    <button class="level-btn active" id="lvl1" onclick="selectLevel(1)">⭐ Lv1</button>
+    <button class="level-btn"        id="lvl2" onclick="selectLevel(2)">⭐⭐ Lv2</button>
+    <button class="level-btn"        id="lvl3" onclick="selectLevel(3)">⭐⭐⭐ Lv3</button>
+  </div>
+  <div class="setting-group">
+    <span>🐢 亀が出るまで：</span>
+    <input type="number" id="turtleTimeInput" value="20" min="5" max="120">
+    <span>秒</span>
+  </div>
+  <button id="startBtn" onclick="applyAndStart()">▶ スタート</button>
+</div>
+
+<canvas id="gameCanvas" width="800" height="500"></canvas>
+<div id="controls">← → 移動 ｜ ↑ / スペース ジャンプ ｜ R リスタート</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// ========== WORLD ==========
+const WORLD_W = 3500;
+const CANVAS_W = 800;
+const CANVAS_H = 500;
+const GROUND_Y = 450;
+
+// ========== PHYSICS ==========
+const GRAVITY = 0.55;
+const JUMP_FORCE = -13;
+const MOVE_SPEED = 4;
+
+// ========== AUDIO ==========
+let audioCtx = null;
+let bgmRunning = false;
+let bgmTimeout = null;
+let bgmIndex = 0;
+let soundPlayed = false; // gameover/clear音の重複防止
+
+function ensureAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+
+function playJumpSound() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.type = 'square';
+  osc.frequency.setValueAtTime(350, now);
+  osc.frequency.exponentialRampToValueAtTime(680, now + 0.08);
+  osc.frequency.exponentialRampToValueAtTime(460, now + 0.18);
+  gain.gain.setValueAtTime(0.1, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+  osc.start(now); osc.stop(now + 0.22);
+}
+
+function playBounceSound() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(600, now);
+  osc.frequency.exponentialRampToValueAtTime(900, now + 0.06);
+  osc.frequency.exponentialRampToValueAtTime(500, now + 0.18);
+  gain.gain.setValueAtTime(0.18, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+  osc.start(now); osc.stop(now + 0.25);
+}
+
+function playGameoverSound() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  [440, 330, 220, 165].forEach((freq, i) => {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.type = 'sawtooth';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.14, now + i * 0.18);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.18 + 0.22);
+    osc.start(now + i * 0.18); osc.stop(now + i * 0.18 + 0.22);
+  });
+}
+
+function playClearSound() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  [523, 659, 784, 1046, 1318].forEach((freq, i) => {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.type = 'triangle';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, now + i * 0.1);
+    gain.gain.linearRampToValueAtTime(0.16, now + i * 0.1 + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.42);
+    osc.start(now + i * 0.1); osc.stop(now + i * 0.1 + 0.45);
+  });
+}
+
+// BGM メロディー（チップチューン風）
+const BGM_MELODY = [
+  523,0,659,0, 784,0,880,0, 784,0,659,0, 523,0,0,0,
+  659,0,784,0, 880,0,988,0, 880,0,784,0, 659,0,0,0,
+  784,0,880,0, 784,0,659,0, 523,0,440,0, 523,0,0,0,
+  659,0,784,0, 880,0,784,0, 659,0,523,0, 0,0,0,0,
+];
+const BGM_BASS = [
+  262,0,0,0, 330,0,0,0, 262,0,0,0, 330,0,0,0,
+  294,0,0,0, 370,0,0,0, 294,0,0,0, 370,0,0,0,
+  330,0,0,0, 392,0,0,0, 330,0,0,0, 262,0,0,0,
+  294,0,0,0, 370,0,0,0, 262,0,0,0, 0,0,0,0,
+];
+const BGM_DUR = 0.14;
+
+function playBGMNote() {
+  if (!audioCtx || !bgmRunning) return;
+  const freq = BGM_MELODY[bgmIndex % BGM_MELODY.length];
+  const bass = BGM_BASS[bgmIndex % BGM_BASS.length];
+  const now = audioCtx.currentTime;
+  if (freq > 0) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.type = 'square';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + BGM_DUR * 0.82);
+    osc.start(now); osc.stop(now + BGM_DUR);
+  }
+  if (bass > 0) {
+    const osc2 = audioCtx.createOscillator();
+    const gain2 = audioCtx.createGain();
+    osc2.connect(gain2); gain2.connect(audioCtx.destination);
+    osc2.type = 'triangle';
+    osc2.frequency.value = bass;
+    gain2.gain.setValueAtTime(0.045, now);
+    gain2.gain.exponentialRampToValueAtTime(0.001, now + BGM_DUR * 0.7);
+    osc2.start(now); osc2.stop(now + BGM_DUR);
+  }
+  bgmIndex++;
+  bgmTimeout = setTimeout(playBGMNote, BGM_DUR * 1000);
+}
+
+function startBGM() {
+  if (bgmRunning) return;
+  bgmRunning = true;
+  bgmIndex = 0;
+  playBGMNote();
+}
+
+function stopBGM() {
+  bgmRunning = false;
+  if (bgmTimeout) { clearTimeout(bgmTimeout); bgmTimeout = null; }
+}
+
+// ========== STATE ==========
+let state = 'playing'; // playing | clear | gameover
+let cameraX = 0;
+let keys = {};
+
+// ========== RABBIT ==========
+let rabbit;
+function initRabbit() {
+  rabbit = {
+    x: 80,
+    y: GROUND_Y - 46,
+    w: 32,
+    h: 46,
+    vx: 0,
+    vy: 0,
+    onGround: false,
+    onPlatform: null,
+    facingRight: true,
+    earWiggle: 0,
+    stepFrame: 0,
+  };
+}
+
+// ========== PLATFORMS ==========
+// type: 'fixed' | 'hMove' | 'vMove' | 'goal'
+const platformDefs = [
+  // スタート固定地面
+  { x: 0,    y: GROUND_Y, w: 260, h: 30, type: 'fixed' },
+
+  // 移動プラットフォーム群
+  { x: 280,  y: 380, w: 110, h: 18, type: 'hMove', range: 60,  speed: 1.2 },
+  { x: 440,  y: 320, w: 110, h: 18, type: 'hMove', range: 80,  speed: 1.0 },
+  { x: 600,  y: 380, w: 100, h: 18, type: 'vMove', range: 70,  speed: 1.5 },
+  { x: 750,  y: 310, w: 120, h: 18, type: 'hMove', range: 90,  speed: 1.3 },
+  { x: 930,  y: 360, w: 100, h: 18, type: 'vMove', range: 60,  speed: 1.2 },
+  { x: 1090, y: 330, w: 110, h: 18, type: 'hMove', range: 100, speed: 1.4 },
+  { x: 1260, y: 380, w: 100, h: 18, type: 'hMove', range: 70,  speed: 1.0 },
+  { x: 1410, y: 300, w: 120, h: 18, type: 'vMove', range: 80,  speed: 1.6 },
+  { x: 1590, y: 350, w: 110, h: 18, type: 'hMove', range: 110, speed: 1.1 },
+  { x: 1770, y: 310, w: 100, h: 18, type: 'hMove', range: 90,  speed: 1.3 },
+  { x: 1930, y: 370, w: 110, h: 18, type: 'vMove', range: 65,  speed: 1.5 },
+  { x: 2100, y: 320, w: 120, h: 18, type: 'hMove', range: 100, speed: 1.2 },
+  { x: 2290, y: 360, w: 100, h: 18, type: 'hMove', range: 80,  speed: 1.0 },
+  { x: 2450, y: 300, w: 110, h: 18, type: 'vMove', range: 75,  speed: 1.4 },
+  { x: 2640, y: 350, w: 110, h: 18, type: 'hMove', range: 95,  speed: 1.3 },
+  { x: 2820, y: 310, w: 100, h: 18, type: 'hMove', range: 85,  speed: 1.1 },
+  { x: 2980, y: 370, w: 120, h: 18, type: 'vMove', range: 60,  speed: 1.6 },
+  { x: 3150, y: 330, w: 110, h: 18, type: 'hMove', range: 70,  speed: 1.2 },
+
+  // ゴールプラットフォーム（広め・緑）
+  { x: 3300, y: GROUND_Y, w: 200, h: 30, type: 'goal' },
+];
+
+let platforms = [];
+function initPlatforms() {
+  platforms = platformDefs.map(d => ({
+    ...d,
+    origX: d.x,
+    origY: d.y,
+    phase: Math.random() * Math.PI * 2,
+    currentX: d.x,
+    currentY: d.y,
+    deltaX: 0,
+    deltaY: 0,
+  }));
+}
+
+// ========== SPIKES ==========
+const spikeDefs = [
+  { x: 270, count: 4 },
+  { x: 420, count: 3 },
+  { x: 560, count: 4 },
+  { x: 720, count: 3 },
+  { x: 870, count: 4 },
+  { x: 1040, count: 3 },
+  { x: 1200, count: 4 },
+  { x: 1360, count: 3 },
+  { x: 1550, count: 4 },
+  { x: 1720, count: 3 },
+  { x: 1880, count: 4 },
+  { x: 2060, count: 3 },
+  { x: 2230, count: 4 },
+  { x: 2420, count: 3 },
+];
+// spikeの1個あたり幅20、高さ22
+
+// ========== AIRBORNE OBSTACLES ==========
+// 空中に浮かぶトゲトゲボール（回転スパイク付き）
+const airSpikeDefs = [
+  { x: 400,  y: 285 },
+  { x: 640,  y: 255 },
+  { x: 900,  y: 275 },
+  { x: 1160, y: 255 },
+  { x: 1460, y: 265 },
+  { x: 1740, y: 275 },
+  { x: 2020, y: 255 },
+  { x: 2300, y: 268 },
+  { x: 2580, y: 255 },
+  { x: 2860, y: 265 },
+  { x: 3130, y: 270 },
+];
+
+// ========== TURTLE ENEMY ==========
+let turtleAppearSecs = 20;  // 設定パネルから変更可
+let turtleSpeed     = 1.8;  // レベルに応じて変化
+let turtle = null;
+
+// ========== LEVEL SYSTEM ==========
+let currentLevel = 1;
+// アクティブな障害物（レベルに応じてinitで絞り込み）
+let activeAirSpikes    = [];
+let activeGroundSpikes = [];
+let activeMushrooms    = [];  // 安全な障害物（バウンスキノコ）
+
+// レベルごとの設定
+const LEVEL_CONFIG = {
+  1: { airSpikes: 4,  groundSpikes: 5,  mushrooms: 8, turtleSpeed: 1.2 },
+  2: { airSpikes: 7,  groundSpikes: 9,  mushrooms: 5, turtleSpeed: 1.8 },
+  3: { airSpikes: 11, groundSpikes: 14, mushrooms: 2, turtleSpeed: 2.5 },
+};
+
+// 全配列から均等に count 個を選ぶ
+function getActiveDefs(allDefs, count) {
+  if (count >= allDefs.length) return [...allDefs];
+  return Array.from({ length: count }, (_, i) =>
+    allDefs[Math.floor(i * allDefs.length / count)]
+  );
+}
+
+// ========== SAFE OBSTACLES (MUSHROOMS) ==========
+// 地面上に置かれたバウンスキノコ（踏んでも当たっても安全、上から踏むと大ジャンプ）
+const mushroomAllDefs = [
+  { x: 330,  y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+  { x: 490,  y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+  { x: 720,  y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+  { x: 960,  y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+  { x: 1150, y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+  { x: 1450, y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+  { x: 1660, y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+  { x: 1960, y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+  { x: 2250, y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+  { x: 2640, y: GROUND_Y + 30 - 32, w: 36, h: 32, squish: 0 },
+];
+
+// ========== CARROT (GOAL) ==========
+const carrot = { x: 3390, y: GROUND_Y - 60, w: 30, h: 55 };
+
+// ========== CLOUDS ==========
+let clouds = [];
+function initClouds() {
+  clouds = [
+    { x: 100,  y: 50,  w: 120, h: 50, speed: 0.3 },
+    { x: 400,  y: 30,  w: 150, h: 60, speed: 0.2 },
+    { x: 750,  y: 70,  w: 100, h: 40, speed: 0.35 },
+    { x: 1100, y: 40,  w: 130, h: 55, speed: 0.25 },
+    { x: 1600, y: 60,  w: 110, h: 45, speed: 0.3 },
+    { x: 2100, y: 35,  w: 140, h: 52, speed: 0.22 },
+    { x: 2700, y: 65,  w: 100, h: 42, speed: 0.28 },
+    { x: 3200, y: 45,  w: 120, h: 48, speed: 0.32 },
+  ];
+}
+
+// ========== STARS / ARROWS guide ==========
+const guideStars = [
+  { x: 140, y: 390 },
+  { x: 170, y: 370 },
+  { x: 200, y: 385 },
+];
+
+// ========== GAME TIMER ==========
+let timer = 0;
+let frameCount = 0;
+
+// ========== INIT ==========
+function init() {
+  state = 'playing';
+  cameraX = 0;
+  timer = 0;
+  frameCount = 0;
+  soundPlayed = false;
+  turtle = null;
+
+  // レベル設定を反映
+  const cfg = LEVEL_CONFIG[currentLevel];
+  turtleSpeed        = cfg.turtleSpeed;
+  activeAirSpikes    = getActiveDefs(airSpikeDefs,     cfg.airSpikes);
+  activeGroundSpikes = getActiveDefs(spikeDefs,        cfg.groundSpikes);
+  // キノコはオブジェクトなので毎回 squish をリセット
+  activeMushrooms = getActiveDefs(mushroomAllDefs, cfg.mushrooms)
+                      .map(m => ({ ...m, squish: 0 }));
+
+  initRabbit();
+  initPlatforms();
+  initClouds();
+  stopBGM();
+  if (audioCtx) startBGM();
+}
+init();
+
+// ========== INPUT ==========
+document.addEventListener('keydown', e => {
+  // 初回キー操作でオーディオ初期化・BGM開始
+  if (!audioCtx) {
+    ensureAudio();
+    startBGM();
+  }
+  keys[e.code] = true;
+  if ((e.code === 'ArrowUp' || e.code === 'Space') && rabbit.onGround) {
+    rabbit.vy = JUMP_FORCE;
+    rabbit.onGround = false;
+    rabbit.onPlatform = null;
+    rabbit.earWiggle = 10;
+    playJumpSound();
+    e.preventDefault();
+  }
+  if (e.code === 'KeyR') {
+    init();
+  }
+  if (e.code === 'ArrowUp' || e.code === 'Space' || e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+    e.preventDefault();
+  }
+});
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ========== DRAWING ==========
+
+function drawBackground() {
+  // 空グラデーション
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+  skyGrad.addColorStop(0, '#5ba3d9');
+  skyGrad.addColorStop(0.6, '#a8d8f0');
+  skyGrad.addColorStop(1, '#c8eaf8');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+}
+
+function drawClouds() {
+  clouds.forEach(c => {
+    const sx = c.x - cameraX * 0.4;
+    // 画面外スキップ
+    if (sx + c.w < -20 || sx > CANVAS_W + 20) return;
+    ctx.save();
+    ctx.globalAlpha = 0.88;
+    ctx.fillStyle = '#ffffff';
+    // 雲の形（楕円の組み合わせ）
+    ctx.beginPath();
+    ctx.ellipse(sx + c.w * 0.5, c.y + c.h * 0.55, c.w * 0.45, c.h * 0.38, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(sx + c.w * 0.3, c.y + c.h * 0.65, c.w * 0.32, c.h * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(sx + c.w * 0.7, c.y + c.h * 0.65, c.w * 0.28, c.h * 0.27, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  });
+}
+
+function drawGround() {
+  // 草の帯
+  const grassY = GROUND_Y + 30;
+  ctx.fillStyle = '#5cba47';
+  ctx.fillRect(0, grassY - 12, CANVAS_W, 18);
+  // 土の帯
+  ctx.fillStyle = '#8B6340';
+  ctx.fillRect(0, grassY + 6, CANVAS_W, CANVAS_H - grassY - 6);
+
+  // 草の粒々
+  ctx.fillStyle = '#48a034';
+  for (let i = 0; i < CANVAS_W; i += 14) {
+    const gx = i + ((cameraX * 0.95) % 14);
+    ctx.beginPath();
+    ctx.moveTo(gx, grassY - 11);
+    ctx.lineTo(gx + 5, grassY - 20);
+    ctx.lineTo(gx + 10, grassY - 11);
+    ctx.fill();
+  }
+}
+
+function drawPlatform(p) {
+  const sx = p.currentX - cameraX;
+  if (sx + p.w < -10 || sx > CANVAS_W + 10) return;
+
+  if (p.type === 'goal') {
+    // 緑の草地プラットフォーム
+    ctx.fillStyle = '#3da832';
+    ctx.beginPath();
+    ctx.roundRect(sx, p.currentY, p.w, p.h, 5);
+    ctx.fill();
+    // 草のハイライト
+    ctx.fillStyle = '#5cde4a';
+    for (let i = 6; i < p.w - 6; i += 12) {
+      ctx.beginPath();
+      ctx.moveTo(sx + i, p.currentY);
+      ctx.lineTo(sx + i + 4, p.currentY - 7);
+      ctx.lineTo(sx + i + 8, p.currentY);
+      ctx.fill();
+    }
+    // 縁
+    ctx.strokeStyle = '#2a8020';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(sx, p.currentY, p.w, p.h, 5);
+    ctx.stroke();
+  } else {
+    // 木の板プラットフォーム
+    ctx.fillStyle = '#c4813a';
+    ctx.beginPath();
+    ctx.roundRect(sx, p.currentY, p.w, p.h, 4);
+    ctx.fill();
+
+    // 木目ライン
+    ctx.strokeStyle = '#a06228';
+    ctx.lineWidth = 1.5;
+    for (let i = 10; i < p.w - 4; i += 22) {
+      ctx.beginPath();
+      ctx.moveTo(sx + i, p.currentY + 3);
+      ctx.lineTo(sx + i + 4, p.currentY + p.h - 3);
+      ctx.stroke();
+    }
+    // 上縁ハイライト
+    ctx.strokeStyle = '#e0a060';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(sx + 4, p.currentY + 2);
+    ctx.lineTo(sx + p.w - 4, p.currentY + 2);
+    ctx.stroke();
+
+    // 縁取り
+    ctx.strokeStyle = '#7a4a1e';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(sx, p.currentY, p.w, p.h, 4);
+    ctx.stroke();
+  }
+}
+
+function drawSpike(spikeDef) {
+  const sx = spikeDef.x - cameraX;
+  if (sx + spikeDef.count * 20 < -10 || sx > CANVAS_W + 10) return;
+  const spikeH = 22;
+  const spikeW = 20;
+  for (let i = 0; i < spikeDef.count; i++) {
+    const bx = sx + i * spikeW;
+    // 影
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.beginPath();
+    ctx.moveTo(bx + 2, GROUND_Y + 30 - 1);
+    ctx.lineTo(bx + spikeW / 2, GROUND_Y + 30 - spikeH - 1);
+    ctx.lineTo(bx + spikeW - 2, GROUND_Y + 30 - 1);
+    ctx.fill();
+    // 本体
+    ctx.fillStyle = '#8a8a9a';
+    ctx.beginPath();
+    ctx.moveTo(bx + 1, GROUND_Y + 30);
+    ctx.lineTo(bx + spikeW / 2, GROUND_Y + 30 - spikeH);
+    ctx.lineTo(bx + spikeW - 1, GROUND_Y + 30);
+    ctx.closePath();
+    ctx.fill();
+    // ハイライト
+    ctx.fillStyle = '#c0c0cc';
+    ctx.beginPath();
+    ctx.moveTo(bx + 1, GROUND_Y + 30);
+    ctx.lineTo(bx + spikeW / 2, GROUND_Y + 30 - spikeH);
+    ctx.lineTo(bx + spikeW / 2 + 2, GROUND_Y + 30);
+    ctx.closePath();
+    ctx.fill();
+    // 縁
+    ctx.strokeStyle = '#666680';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(bx + 1, GROUND_Y + 30);
+    ctx.lineTo(bx + spikeW / 2, GROUND_Y + 30 - spikeH);
+    ctx.lineTo(bx + spikeW - 1, GROUND_Y + 30);
+    ctx.closePath();
+    ctx.stroke();
+  }
+}
+
+function drawCarrot() {
+  const sx = carrot.x - cameraX;
+  if (sx + carrot.w < -10 || sx > CANVAS_W + 10) return;
+  const cy = carrot.y + Math.sin(frameCount * 0.08) * 4; // 浮遊アニメ
+
+  // にんじん本体（三角形ベース）
+  const grad = ctx.createLinearGradient(sx, cy, sx + carrot.w, cy + carrot.h);
+  grad.addColorStop(0, '#ff8c00');
+  grad.addColorStop(1, '#e05a00');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(sx + carrot.w / 2, cy + carrot.h);
+  ctx.lineTo(sx, cy + carrot.h * 0.2);
+  ctx.quadraticCurveTo(sx + carrot.w / 2, cy - 4, sx + carrot.w, cy + carrot.h * 0.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#c04800';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // 横線（にんじんの節）
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1.5;
+  for (let i = 1; i < 4; i++) {
+    const ly = cy + carrot.h * 0.25 + (carrot.h * 0.65) * (i / 4);
+    const halfW = (carrot.w * 0.5) * (1 - i / 4.5);
+    ctx.beginPath();
+    ctx.moveTo(sx + carrot.w / 2 - halfW, ly);
+    ctx.lineTo(sx + carrot.w / 2 + halfW, ly);
+    ctx.stroke();
+  }
+
+  // 葉（緑の三角形群）
+  const leafColors = ['#3dbb2a', '#5cd640', '#2da020'];
+  for (let i = 0; i < 3; i++) {
+    const angle = (-0.4 + i * 0.4);
+    ctx.save();
+    ctx.translate(sx + carrot.w / 2, cy + carrot.h * 0.15);
+    ctx.rotate(angle);
+    ctx.fillStyle = leafColors[i];
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-5, -22 - i * 3);
+    ctx.lineTo(5, -22 - i * 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#1a8010';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 光の輝きアニメ
+  const glowAlpha = 0.5 + 0.5 * Math.sin(frameCount * 0.1);
+  ctx.save();
+  ctx.globalAlpha = glowAlpha * 0.4;
+  ctx.fillStyle = '#ffdd00';
+  ctx.beginPath();
+  ctx.arc(sx + carrot.w / 2, cy + carrot.h * 0.4, 20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+function drawMushroom(m) {
+  const sx = m.x - cameraX;
+  if (sx + m.w < -10 || sx > CANVAS_W + 10) return;
+
+  // squishアニメ（踏んだときにつぶれる）
+  const sq = m.squish > 0 ? m.squish / 12 : 0;
+  const scaleX = 1 + sq * 0.4;
+  const scaleY = 1 - sq * 0.35;
+
+  ctx.save();
+  ctx.translate(sx + m.w / 2, m.y + m.h);
+  ctx.scale(scaleX, scaleY);
+
+  // 茎（白っぽいクリーム色）
+  ctx.fillStyle = '#f5f0d8';
+  ctx.strokeStyle = '#c8b870';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.roundRect(-9, -14, 18, 14, [0, 0, 4, 4]);
+  ctx.fill(); ctx.stroke();
+  // 茎の縦線
+  ctx.strokeStyle = '#d8cca0';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(-3, -13); ctx.lineTo(-3, -1); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(3, -13); ctx.lineTo(3, -1); ctx.stroke();
+
+  // 傘の影
+  ctx.fillStyle = 'rgba(0,0,0,0.1)';
+  ctx.beginPath();
+  ctx.ellipse(0, -13, 16, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 傘本体（赤）
+  const capGrad = ctx.createRadialGradient(-5, -26, 2, 0, -22, 18);
+  capGrad.addColorStop(0, '#ff6060');
+  capGrad.addColorStop(0.7, '#ee2222');
+  capGrad.addColorStop(1, '#cc1010');
+  ctx.fillStyle = capGrad;
+  ctx.beginPath();
+  ctx.moveTo(-17, -13);
+  ctx.quadraticCurveTo(-18, -34, 0, -36);
+  ctx.quadraticCurveTo(18, -34, 17, -13);
+  ctx.quadraticCurveTo(10, -10, 0, -10);
+  ctx.quadraticCurveTo(-10, -10, -17, -13);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#aa0808';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // 白い水玉
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  [[0, -28, 5.5], [-9, -20, 3.5], [9, -20, 3.5], [-5, -15, 2.5], [5, -15, 2.5]].forEach(([dx, dy, r]) => {
+    ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // キラキラ（踏んだとき点滅）
+  if (m.squish > 6) {
+    ctx.globalAlpha = (m.squish - 6) / 6;
+    ctx.fillStyle = '#ffff80';
+    ctx.font = '14px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('✨', 0, -44);
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.restore();
+}
+
+function drawAirSpike(def) {
+  const sx = def.x - cameraX;
+  if (sx + 32 < -10 || sx - 32 > CANVAS_W + 10) return;
+  const floatY = def.y + Math.sin(frameCount * 0.045 + def.x * 0.008) * 9;
+  const rot = frameCount * 0.025;
+  const r = 15;
+  const spikeCount = 8;
+
+  ctx.save();
+  ctx.translate(sx, floatY);
+
+  // 影
+  ctx.globalAlpha = 0.18;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.ellipse(0, r + 14, r * 0.7, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // スパイク（回転）
+  ctx.save();
+  ctx.rotate(rot);
+  for (let i = 0; i < spikeCount; i++) {
+    const a = (i / spikeCount) * Math.PI * 2;
+    const tx = Math.cos(a) * (r + 13);
+    const ty = Math.sin(a) * (r + 13);
+    const b1x = Math.cos(a - 0.28) * (r - 1);
+    const b1y = Math.sin(a - 0.28) * (r - 1);
+    const b2x = Math.cos(a + 0.28) * (r - 1);
+    const b2y = Math.sin(a + 0.28) * (r - 1);
+    ctx.fillStyle = '#7070a0';
+    ctx.strokeStyle = '#44446a';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(b1x, b1y);
+    ctx.lineTo(b2x, b2y);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+  }
+  ctx.restore();
+
+  // 本体
+  const grad = ctx.createRadialGradient(-4, -4, 2, 0, 0, r);
+  grad.addColorStop(0, '#b0b0d0');
+  grad.addColorStop(1, '#505080');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#303060';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // 怒り目
+  ctx.fillStyle = '#ff3030';
+  ctx.beginPath(); ctx.arc(-5, -3, 3.2, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(5, -3, 3.2, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ff8888';
+  ctx.beginPath(); ctx.arc(-4.5, -3.5, 1.2, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(5.5, -3.5, 1.2, 0, Math.PI * 2); ctx.fill();
+  // 眉（ギザギザで怖い顔）
+  ctx.strokeStyle = '#ff0000';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-8, -7); ctx.lineTo(-4, -9); ctx.lineTo(-1, -7); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(8, -7); ctx.lineTo(4, -9); ctx.lineTo(1, -7); ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawTurtle(t) {
+  if (!t) return;
+  const sx = t.x - cameraX;
+  if (sx + t.w < -10 || sx > CANVAS_W + 10) return;
+
+  ctx.save();
+  ctx.translate(sx + t.w / 2, t.y + t.h / 2);
+
+  const facingRight = (rabbit.x > t.x);
+  if (!facingRight) ctx.scale(-1, 1);
+
+  // 脚
+  ctx.fillStyle = '#5a9a3a';
+  [[-16, 12, -0.3], [16, 12, 0.3], [-12, -10, 0.2], [12, -10, -0.2]].forEach(([lx, ly, rot]) => {
+    ctx.beginPath();
+    ctx.ellipse(lx, ly, 8, 5.5, rot, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // 甲羅
+  const shellGrad = ctx.createRadialGradient(-4, -4, 2, 0, 0, 20);
+  shellGrad.addColorStop(0, '#5ea832');
+  shellGrad.addColorStop(1, '#3a7020');
+  ctx.fillStyle = shellGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 21, 16, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#2d5a18';
+  ctx.lineWidth = 1.5;
+  // 甲羅の模様
+  ctx.beginPath(); ctx.moveTo(0, -15); ctx.lineTo(0, 15); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-19, -3); ctx.lineTo(19, -3); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-19, 4); ctx.lineTo(19, 4); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-11, -13); ctx.lineTo(11, -13); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-11, 13); ctx.lineTo(11, 13); ctx.stroke();
+  // ハイライト
+  ctx.fillStyle = 'rgba(255,255,255,0.15)';
+  ctx.beginPath(); ctx.ellipse(-5, -6, 10, 7, -0.3, 0, Math.PI * 2); ctx.fill();
+
+  // 頭
+  ctx.fillStyle = '#6ab040';
+  ctx.beginPath(); ctx.ellipse(24, -1, 10, 8, 0.1, 0, Math.PI * 2); ctx.fill();
+  // 目
+  ctx.fillStyle = '#1a1a1a';
+  ctx.beginPath(); ctx.arc(30, -4, 2.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(31, -5, 1, 0, Math.PI * 2); ctx.fill();
+  // 眉（怒り）
+  ctx.strokeStyle = '#3a4800';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(27, -8); ctx.lineTo(34, -7); ctx.stroke();
+  // 口（へ字）
+  ctx.strokeStyle = '#3a7020';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(24, 4); ctx.quadraticCurveTo(29, 2, 34, 4); ctx.stroke();
+
+  // 警告アイコン（「!」マーク）
+  const pulse = 0.6 + 0.4 * Math.sin(frameCount * 0.2);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#ff4400';
+  ctx.font = 'bold 14px system-ui';
+  ctx.textAlign = 'center';
+  ctx.fillText('!', 0, -28);
+  ctx.globalAlpha = 1;
+
+  ctx.restore();
+}
+
+function drawRabbit() {
+  const sx = rabbit.x - cameraX;
+  const rx = sx + rabbit.w / 2;
+  const ry = rabbit.y;
+  const dir = rabbit.facingRight ? 1 : -1;
+
+  ctx.save();
+  ctx.translate(rx, ry);
+
+  // 脚のアニメ（歩行）
+  let legOffset = 0;
+  if (rabbit.onGround && Math.abs(rabbit.vx) > 0.5) {
+    legOffset = Math.sin(frameCount * 0.3) * 4;
+  }
+
+  // しっぽ
+  ctx.fillStyle = '#fff0f5';
+  ctx.beginPath();
+  ctx.arc(dir * -10, 28, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#e8c0cc';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // 体
+  const bodyGrad = ctx.createRadialGradient(-2, 20, 2, -2, 20, 22);
+  bodyGrad.addColorStop(0, '#ffffff');
+  bodyGrad.addColorStop(1, '#f0e8ee');
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 22, 13, 18, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ddc0cc';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // 脚（後ろ）
+  ctx.fillStyle = '#f5eef2';
+  ctx.beginPath();
+  ctx.ellipse(dir * (-5), 38 + legOffset, 6, 8, 0.3 * dir, 0, Math.PI * 2);
+  ctx.fill();
+  // 脚（前）
+  ctx.beginPath();
+  ctx.ellipse(dir * 5, 38 - legOffset, 6, 8, -0.3 * dir, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ddc0cc';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.ellipse(dir * (-5), 38 + legOffset, 6, 8, 0.3 * dir, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(dir * 5, 38 - legOffset, 6, 8, -0.3 * dir, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 頭
+  const headGrad = ctx.createRadialGradient(dir * 2, 6, 1, dir * 2, 6, 14);
+  headGrad.addColorStop(0, '#ffffff');
+  headGrad.addColorStop(1, '#f0e8ee');
+  ctx.fillStyle = headGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, 5, 13, 13, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ddc0cc';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // 耳（外）
+  const earWobble = Math.sin(frameCount * 0.15) * (rabbit.earWiggle > 0 ? 5 : 1.5);
+  // 左耳
+  ctx.fillStyle = '#f5eef2';
+  ctx.beginPath();
+  ctx.ellipse(dir * (-6) + earWobble * 0.3, -16, 5, 14, -0.15 * dir + earWobble * 0.05, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ddc0cc';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // 右耳
+  ctx.fillStyle = '#f5eef2';
+  ctx.beginPath();
+  ctx.ellipse(dir * 6 + earWobble * 0.3, -16, 5, 14, 0.15 * dir + earWobble * 0.05, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#ddc0cc';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  // 耳の内側（ピンク）
+  ctx.fillStyle = '#ffb0c8';
+  ctx.beginPath();
+  ctx.ellipse(dir * (-6) + earWobble * 0.3, -16, 2.5, 9, -0.15 * dir + earWobble * 0.05, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(dir * 6 + earWobble * 0.3, -16, 2.5, 9, 0.15 * dir + earWobble * 0.05, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 目（黒目）
+  ctx.fillStyle = '#1a1a2e';
+  ctx.beginPath();
+  ctx.ellipse(dir * 5, 4, 3.5, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // 目の光
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(dir * 6, 2, 1.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 鼻
+  ctx.fillStyle = '#ff7a9a';
+  ctx.beginPath();
+  ctx.ellipse(dir * 9, 8, 2.5, 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // ほっぺ（ピンク）
+  ctx.fillStyle = 'rgba(255, 150, 160, 0.45)';
+  ctx.beginPath();
+  ctx.ellipse(dir * 8, 10, 4.5, 3, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 口
+  ctx.strokeStyle = '#cc8090';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(dir * 9, 11);
+  ctx.quadraticCurveTo(dir * 10, 13, dir * 11, 11);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawGuideArrows() {
+  // ゴール方向を示す矢印（スタートの壁に）
+  const arrowSX = 248 - cameraX;
+  if (arrowSX > -10 && arrowSX < CANVAS_W + 60) {
+    ctx.save();
+    ctx.fillStyle = '#ffd700';
+    ctx.strokeStyle = '#ff8c00';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      const ax = arrowSX + i * 16;
+      const ay = 360 - i * 10;
+      const al = 0.7 + Math.sin(frameCount * 0.1 + i) * 0.3;
+      ctx.globalAlpha = al;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(ax + 10, ay + 8);
+      ctx.lineTo(ax, ay + 16);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // 「GOAL →」テキスト
+    ctx.font = 'bold 13px system-ui';
+    ctx.fillStyle = '#ffd700';
+    ctx.strokeStyle = '#8B5E3C';
+    ctx.lineWidth = 3;
+    ctx.strokeText('GOAL →', arrowSX - 48, 352);
+    ctx.fillText('GOAL →', arrowSX - 48, 352);
+    ctx.restore();
+  }
+}
+
+function drawHUD() {
+  // タイム表示
+  const seconds = Math.floor(timer / 60);
+  ctx.font = 'bold 16px system-ui';
+  ctx.fillStyle = '#fff';
+  ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+  ctx.lineWidth = 3;
+  ctx.strokeText(`TIME: ${seconds}s`, 12, 28);
+  ctx.fillText(`TIME: ${seconds}s`, 12, 28);
+
+  // 亀登場警告（残り3秒前から）
+  if (timer >= (turtleAppearSecs - 3) * 60 && !turtle) {
+    const alpha = 0.55 + 0.45 * Math.sin(frameCount * 0.35);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = 'bold 22px system-ui';
+    ctx.fillStyle = '#ff4422';
+    ctx.strokeStyle = 'rgba(80,0,0,0.7)';
+    ctx.lineWidth = 4;
+    ctx.textAlign = 'center';
+    ctx.strokeText('⚠ かめが おいかけてくる！', CANVAS_W / 2, 70);
+    ctx.fillText('⚠ かめが おいかけてくる！', CANVAS_W / 2, 70);
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+
+  // 亀が出現中は追跡中メッセージ（上部）
+  if (turtle) {
+    const alpha = 0.7 + 0.3 * Math.sin(frameCount * 0.15);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = 'bold 14px system-ui';
+    ctx.fillStyle = '#ff8800';
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.lineWidth = 3;
+    ctx.textAlign = 'center';
+    ctx.strokeText('🐢 かめが おいかけてる！はやくにんじんへ！', CANVAS_W / 2, 52);
+    ctx.fillText('🐢 かめが おいかけてる！はやくにんじんへ！', CANVAS_W / 2, 52);
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+
+  // ミニマップ風の進捗バー
+  const barW = 200;
+  const barH = 10;
+  const barX = CANVAS_W - barW - 14;
+  const barY = 14;
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 5);
+  ctx.fill();
+  const progress = Math.min(rabbit.x / (WORLD_W - 100), 1);
+  const progGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+  progGrad.addColorStop(0, '#5cde4a');
+  progGrad.addColorStop(1, '#ff8c00');
+  ctx.fillStyle = progGrad;
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW * progress, barH, 5);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, 5);
+  ctx.stroke();
+  // ラベル
+  ctx.font = '11px system-ui';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('🐰', barX - 4, barY + barH + 14);
+  ctx.fillText('🥕', barX + barW - 6, barY + barH + 14);
+}
+
+function drawOverlay(type) {
+  // 半透明背景
+  ctx.fillStyle = type === 'clear' ? 'rgba(0,20,80,0.72)' : 'rgba(80,0,0,0.72)';
+  ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  if (type === 'clear') {
+    // 金色テキスト
+    ctx.font = 'bold 42px system-ui';
+    ctx.fillStyle = '#ffd700';
+    ctx.strokeStyle = '#b8860b';
+    ctx.lineWidth = 5;
+    ctx.strokeText('やったね！にんじんゲット！', CANVAS_W / 2, CANVAS_H / 2 - 30);
+    ctx.fillText('やったね！にんじんゲット！', CANVAS_W / 2, CANVAS_H / 2 - 30);
+
+    ctx.font = 'bold 52px system-ui';
+    ctx.fillText('🎉🥕🎉', CANVAS_W / 2, CANVAS_H / 2 + 35);
+
+    const sec = Math.floor(timer / 60);
+    ctx.font = 'bold 20px system-ui';
+    ctx.fillStyle = '#ffe066';
+    ctx.strokeStyle = '#8B6340';
+    ctx.lineWidth = 3;
+    ctx.strokeText(`クリアタイム: ${sec}秒`, CANVAS_W / 2, CANVAS_H / 2 + 90);
+    ctx.fillText(`クリアタイム: ${sec}秒`, CANVAS_W / 2, CANVAS_H / 2 + 90);
+  } else {
+    // 赤テキスト
+    ctx.font = 'bold 44px system-ui';
+    ctx.fillStyle = '#ff4444';
+    ctx.strokeStyle = '#800000';
+    ctx.lineWidth = 5;
+    ctx.strokeText('ざんねん！もう一度！', CANVAS_W / 2, CANVAS_H / 2 - 20);
+    ctx.fillText('ざんねん！もう一度！', CANVAS_W / 2, CANVAS_H / 2 - 20);
+
+    ctx.font = 'bold 48px system-ui';
+    ctx.fillText('💔', CANVAS_W / 2, CANVAS_H / 2 + 40);
+  }
+
+  // Rキーヒント
+  ctx.font = 'bold 18px system-ui';
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+  ctx.lineWidth = 3;
+  ctx.strokeText('R キーでもう一度あそぶ', CANVAS_W / 2, CANVAS_H / 2 + 110);
+  ctx.fillText('R キーでもう一度あそぶ', CANVAS_W / 2, CANVAS_H / 2 + 110);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+// ========== COLLISION ==========
+function getRabbitBounds() {
+  return {
+    left:   rabbit.x,
+    right:  rabbit.x + rabbit.w,
+    top:    rabbit.y,
+    bottom: rabbit.y + rabbit.h,
+  };
+}
+
+function checkPlatformCollisions() {
+  rabbit.onGround = false;
+  rabbit.onPlatform = null;
+
+  platforms.forEach(p => {
+    const rb = getRabbitBounds();
+    const pl = p.currentX, pr = p.currentX + p.w;
+    const pt = p.currentY, pb = p.currentY + p.h;
+
+    // 上面着地のみ（上から降りてくる場合）
+    // 許容範囲を pt+10 に絞り、横から当たった場合の誤着地を防止
+    if (rb.right > pl + 4 && rb.left < pr - 4) {
+      if (rb.bottom >= pt && rb.bottom <= pt + 10 && rabbit.vy >= 0) {
+        rabbit.y = pt - rabbit.h;
+        rabbit.vy = 0;
+        rabbit.onGround = true;
+        rabbit.onPlatform = p;
+      }
+    }
+  });
+}
+
+function checkGroundCollision() {
+  if (rabbit.y + rabbit.h >= GROUND_Y + 30) {
+    // 地面固定プラットフォームの上か確認
+    rabbit.y = GROUND_Y + 30 - rabbit.h;
+    rabbit.vy = 0;
+    rabbit.onGround = true;
+  }
+}
+
+function checkMushroomCollision() {
+  if (state !== 'playing') return;
+  const rb = getRabbitBounds();
+  for (const m of activeMushrooms) {
+    const ml = m.x, mr = m.x + m.w;
+    const mt = m.y, mb = m.y + m.h;
+    if (rb.right > ml + 4 && rb.left < mr - 4 && rb.bottom > mt && rb.top < mb) {
+      // 上から踏んだ場合→大ジャンプ
+      if (rabbit.vy >= 0 && rb.bottom <= mt + 14) {
+        rabbit.vy = JUMP_FORCE * 1.55;   // 通常より高くジャンプ
+        rabbit.onGround = false;
+        rabbit.onPlatform = null;
+        rabbit.earWiggle = 18;
+        m.squish = 12;
+        playBounceSound();
+      } else {
+        // 横から当たった場合→少し押し返す（ダメージなし）
+        if (rb.right > ml && rb.left < ml + 10) rabbit.x -= 5;
+        else if (rb.left < mr && rb.right > mr - 10) rabbit.x += 5;
+      }
+    }
+    // squishアニメを減衰
+    if (m.squish > 0) m.squish--;
+  }
+}
+
+function checkSpikeCollision() {
+  if (state !== 'playing') return;
+  const rb = getRabbitBounds();
+  for (const s of activeGroundSpikes) {
+    const sl = s.x;
+    const sr = s.x + s.count * 20;
+    const spikeTopY = GROUND_Y + 30 - 22;
+    if (rb.right > sl + 4 && rb.left < sr - 4 && rb.bottom > spikeTopY + 6 && rb.top < GROUND_Y + 30) {
+      if (!soundPlayed) { playGameoverSound(); stopBGM(); soundPlayed = true; }
+      state = 'gameover';
+      return;
+    }
+  }
+}
+
+function checkAirSpikeCollision() {
+  if (state !== 'playing') return;
+  const rb = getRabbitBounds();
+  for (const def of activeAirSpikes) {
+    const cy = def.y + Math.sin(frameCount * 0.045 + def.x * 0.008) * 9;
+    const r = 27; // 本体15 + スパイク12
+    const cx = def.x;
+    // 円形近似のAABB
+    if (rb.right > cx - r && rb.left < cx + r &&
+        rb.bottom > cy - r && rb.top < cy + r) {
+      if (!soundPlayed) { playGameoverSound(); stopBGM(); soundPlayed = true; }
+      state = 'gameover';
+      return;
+    }
+  }
+}
+
+function checkCarrotCollision() {
+  if (state !== 'playing') return;
+  const rb = getRabbitBounds();
+  const cl = carrot.x, cr = carrot.x + carrot.w;
+  const ct = carrot.y, cb = carrot.y + carrot.h;
+  if (rb.right > cl && rb.left < cr && rb.bottom > ct && rb.top < cb) {
+    if (!soundPlayed) { playClearSound(); stopBGM(); soundPlayed = true; }
+    state = 'clear';
+  }
+}
+
+function checkFallOut() {
+  if (state !== 'playing') return;
+  if (rabbit.y > CANVAS_H + 50) {
+    if (!soundPlayed) { playGameoverSound(); stopBGM(); soundPlayed = true; }
+    state = 'gameover';
+  }
+}
+
+function updateTurtle() {
+  if (state !== 'playing') return;
+  const appearFrame = turtleAppearSecs * 60;
+
+  // 亀の登場
+  if (timer >= appearFrame && !turtle) {
+    turtle = {
+      x: Math.max(0, cameraX - 80),
+      y: GROUND_Y + 30 - 38,
+      w: 46, h: 38,
+      vy: 0,
+    };
+  }
+  if (!turtle) return;
+
+  // うさぎを追いかける（地面のみを走る）
+  const dx = (rabbit.x + rabbit.w / 2) - (turtle.x + turtle.w / 2);
+  if (dx > 0) turtle.x += turtleSpeed;
+  else turtle.x -= turtleSpeed;
+
+  // 重力
+  turtle.vy += GRAVITY;
+  turtle.y += turtle.vy;
+
+  // 地面に着地
+  if (turtle.y + turtle.h >= GROUND_Y + 30) {
+    turtle.y = GROUND_Y + 30 - turtle.h;
+    turtle.vy = 0;
+  }
+
+  // 亀がうさぎに触れたらゲームオーバー
+  const rb = getRabbitBounds();
+  if (rb.right > turtle.x + 6 && rb.left < turtle.x + turtle.w - 6 &&
+      rb.bottom > turtle.y + 6 && rb.top < turtle.y + turtle.h - 6) {
+    if (!soundPlayed) { playGameoverSound(); stopBGM(); soundPlayed = true; }
+    state = 'gameover';
+  }
+}
+
+// ========== UPDATE ==========
+function updatePlatforms() {
+  platforms.forEach(p => {
+    if (p.type === 'hMove') {
+      const prevX = p.currentX;
+      p.phase += p.speed * 0.02;
+      p.currentX = p.origX + Math.sin(p.phase) * p.range;
+      p.deltaX = p.currentX - prevX;
+    } else if (p.type === 'vMove') {
+      const prevY = p.currentY;
+      p.phase += p.speed * 0.02;
+      p.currentY = p.origY + Math.sin(p.phase) * p.range;
+      p.deltaY = p.currentY - prevY;
+    } else {
+      p.deltaX = 0;
+      p.deltaY = 0;
+    }
+  });
+}
+
+function updateClouds() {
+  clouds.forEach(c => {
+    // 雲は視差なのでワールド座標で動く
+  });
+}
+
+function update() {
+  if (state !== 'playing') return;
+
+  frameCount++;
+  timer++;
+
+  // プラットフォームを先に更新して deltaX/deltaY を確定させる
+  updatePlatforms();
+
+  // 移動
+  rabbit.vx = 0;
+  if (keys['ArrowLeft'])  { rabbit.vx = -MOVE_SPEED; rabbit.facingRight = false; }
+  if (keys['ArrowRight']) { rabbit.vx =  MOVE_SPEED; rabbit.facingRight = true;  }
+
+  // 耳ウィグル減衰
+  if (rabbit.earWiggle > 0) rabbit.earWiggle--;
+
+  // プラットフォームに乗っている場合、プラットフォームの移動に追従
+  // deltaX/deltaY（今フレームの実際の移動量）を使って正確に追従
+  if (rabbit.onPlatform) {
+    const p = rabbit.onPlatform;
+    if (p.type === 'hMove') {
+      rabbit.x += p.deltaX || 0;
+    }
+    if (p.type === 'vMove') {
+      rabbit.y += p.deltaY || 0;
+    }
+  }
+
+  rabbit.x += rabbit.vx;
+  rabbit.x = Math.max(0, rabbit.x);
+
+  // 重力
+  rabbit.vy += GRAVITY;
+  rabbit.y += rabbit.vy;
+
+  // 衝突
+  checkPlatformCollisions();
+  checkGroundCollision();
+  checkMushroomCollision();
+  checkSpikeCollision();
+  checkAirSpikeCollision();
+  checkCarrotCollision();
+  checkFallOut();
+  updateTurtle();
+
+  // カメラ
+  const targetX = rabbit.x - CANVAS_W / 2 + rabbit.w / 2;
+  cameraX += (targetX - cameraX) * 0.12;
+  cameraX = Math.max(0, Math.min(WORLD_W - CANVAS_W, cameraX));
+}
+
+// ========== RENDER ==========
+function render() {
+  ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+  drawBackground();
+  drawClouds();
+  drawGround();
+
+  // プラットフォーム
+  platforms.forEach(p => drawPlatform(p));
+
+  // 地面スパイク（レベル別）
+  activeGroundSpikes.forEach(s => drawSpike(s));
+
+  // バウンスキノコ（安全）
+  activeMushrooms.forEach(m => drawMushroom(m));
+
+  // ガイド矢印
+  drawGuideArrows();
+
+  // 空中トゲトゲ障害物（レベル別）
+  activeAirSpikes.forEach(def => drawAirSpike(def));
+
+  // にんじん
+  drawCarrot();
+
+  // 亀エネミー
+  drawTurtle(turtle);
+
+  // うさぎ
+  drawRabbit();
+
+  // HUD
+  drawHUD();
+
+  // オーバーレイ
+  if (state === 'clear')    drawOverlay('clear');
+  if (state === 'gameover') drawOverlay('gameover');
+}
+
+// ========== SETTINGS PANEL ==========
+function selectLevel(lv) {
+  currentLevel = lv;
+  [1, 2, 3].forEach(n => {
+    document.getElementById('lvl' + n).classList.toggle('active', n === lv);
+  });
+}
+
+function applyAndStart() {
+  // 亀登場時間を入力から取得
+  const inputVal = parseInt(document.getElementById('turtleTimeInput').value, 10);
+  turtleAppearSecs = (isNaN(inputVal) || inputVal < 5) ? 5 : Math.min(inputVal, 120);
+  document.getElementById('turtleTimeInput').value = turtleAppearSecs;
+  // 音声初期化
+  ensureAudio();
+  init();
+  startBGM();
+}
+
+// ========== GAME LOOP ==========
+function loop() {
+  update();
+  render();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
